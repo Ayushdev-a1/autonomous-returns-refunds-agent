@@ -1,0 +1,35 @@
+[project]
+name = "autonomous-returns-refunds"
+version = "0.1.0"
+description = "Multi-tenant returns and refunds platform"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.121,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "pydantic-settings>=2.4,<3",
+  "sqlalchemy>=2.0,<3",
+  "psycopg[binary]>=3.2,<4",
+  "alembic>=1.13,<2",
+  "PyJWT>=2.9,<3",
+  "pwdlib[argon2]>=0.2,<1",
+  "httpx>=0.27,<1",
+]
+
+[project.optional-dependencies]
+olist = ["kaggle>=2.2.5,<3", "six>=1.16,<2"]
+dev = ["pytest>=9.0.3,<10", "ruff>=0.6,<1", "httpx>=0.27,<1"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["backend*"]
