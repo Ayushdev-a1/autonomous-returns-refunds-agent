@@ -1,0 +1,30 @@
+# Independent security and reliability review
+
+Reviewed on 2026-12-08 against the FastAPI API, Alembic migrations, PostgreSQL simulator, Olist importer, assistant, and Next.js portal. Database assertions ran against an isolated local PostgreSQL 16 database. The review did not have a Neon URL or a live FreeLLMAPI instance.
+
+## Findings
+
+| Severity | Finding | Evidence and remediation |
+| --- | --- | --- |
+| High | Test connection isolation initially protected only the runtime DSN | The initial fixture set `DATABASE_URL` while migrations and fixture seeding preferred `DATABASE_DIRECT_URL`. A configured Neon direct URL could have received test writes. QA changed the fixture to reject app database targets and to set the runtime, direct, and worker URLs to the isolated test database. Independently confirmed that the fixture stops before migration when the direct and test targets match, and that the suite passes with a separate test target. |
+| Medium | Python development tooling advisories | The initial installed-environment audit reported advisories for pip 25.1.1 and pytest 8.4.2. Updated to pip 26.3 and pytest 9.2.0, and the audit reported zero known vulnerabilities. The pytest advisory concerns handling temporary directories on shared UNIX hosts. These are installer and test dependencies. [pip advisory](https://osv.dev/vulnerability/PYSEC-2026-3721), [pytest advisory](https://osv.dev/vulnerability/PYSEC-2026-1845) |
+| Medium | Public login needs an ingress limit | `POST /auth/token` verifies a real or dummy Argon2 hash for every valid-shaped attempt. The app has no shared attempt or request-rate limiter. Limit login attempts by source and account at ingress, cap request size, and terminate TLS before public exposure. |
+| Medium | Database login provisioning determines credential separation | Migration operators can assume both group roles. The API and simulator select a restricted role per transaction. Separate `DATABASE_URL` and `DATABASE_WORKER_URL` logins passed a local privilege check. Use distinct LOGIN roles for API, simulator, and migration processes and verify the grants on the target Neon branch. An operator credential can administer schemas and roles. |
+| Low | Deterministic assistant draft extraction has limited language coverage | The assistant builds drafts from constrained words and phrases. The assistant now escalates conflicting or negated claims, as verified in the acceptance suite. Other unfamiliar wording can still require clarification. The UI allows edits and requires a separate explicit submission. |
+
+## Executed checks
+
+- `TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55472/arr_security_review .venv/bin/python -m pytest -q backend/tests/test_postgresql_acceptance.py backend/tests/test_refund_worker.py` passed **14 tests**. The run covered login and roles, customer ownership, unauthorized approvals, cross-tenant HTTP and database access, audit immutability, concurrent refunds, total-paid limits, transaction rollback, retries, exhausted failures, and single-settlement receipts.
+- Independently migrated `arr_security_review` with `.venv/bin/alembic upgrade head`. PostgreSQL catalogs showed **15 tenant-owned tables** with row-level security enabled and forced. Both `arr_runtime` and `arr_worker` lacked login, superuser, and RLS-bypass privileges.
+- Connected as an independently created non-owner login with `SET ROLE` access only to `arr_runtime`. Reads returned zero tenants before setting application context and exactly the selected tenant afterward. Committing cleared the role and tenant context on the same connection. Privilege checks denied direct order inserts, audit deletes and truncation, and marking outbox delivery as the API role. The simulator role lacked access to commerce and membership records. With separate restricted logins, the runtime `/health` returned HTTP 200, a simulator pass returned `idle`, and the worker login could not assume the API role.
+- `npm audit --json` in `frontend/` reported **zero known vulnerabilities** in the frontend lockfile.
+- Audited the installed backend distributions with pip-audit using `pip-audit --path "$PWD/.venv/lib/python3.13/site-packages" --skip-editable --progress-spinner off`. The initial check scanned **73 distributions**, excluding the local editable package, and reported advisories only in pip and pytest. The repeat audit scanned 73 distributions after the update and reported **zero known vulnerabilities**. `.venv/bin/python -m pip check` found no broken requirements.
+- Exercised the root `.gitignore` in a temporary Git repository. Git ignored `.env`, `.env.local`, `kaggle.json`, and the archive path, and allowed `.env.example`. The workspace lacks Git metadata, so its commit history could not be inspected. The local `.env` had owner-only permissions. The Kaggle subprocess inherits an allowlisted environment and suppresses provider output.
+
+## Trust boundaries
+
+The API derives the tenant and username from signed JWT claims and rechecks the active membership and current role inside each request transaction. Customer access also filters the order by customer identity. RLS enforces the selected tenant. The application authenticates the user and assigns the transaction tenant. Application login credentials and database login credentials belong to different trust boundaries.
+
+The assistant receives a schema-validated classifier result, projects a fixed subset of an authorized order, and prepares a draft for the regular return endpoint. The model receives support vocabulary only and has no database, approval, refund, or audit methods. An optional gateway outage falls back to local rules. Verify the approved FreeLLMAPI deployment separately before claiming live-provider use.
+
+The payment simulator settles a receipt, refund state, return state, audit event, and outbox acknowledgment in one database transaction. The receipt primary key and outbox locking prevent duplicate simulated settlement. A future external payment provider would need its own idempotency, audit, and reconciliation tests against a sandbox.
