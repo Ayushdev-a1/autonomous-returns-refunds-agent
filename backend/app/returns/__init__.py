@@ -1,0 +1,1 @@
+"""Return domain logic."""
