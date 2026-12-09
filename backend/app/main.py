@@ -10,10 +10,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import OperationalError
 
-from backend.app import commerce, workflows
-from backend.app.assistant import ORDER_ID_PATTERN, AssistantInput, assist
-from backend.app.auth import Authenticated, Login, Session, login
-from backend.app.db import tenant_transaction
+from backend.app import agent, commerce, workflows
+from backend.app import assistant as support
+from backend.app.assistant import ORDER_ID_PATTERN, AssistantInput
+from backend.app.auth import Authenticated, Login, Session, TokenIdentity, authorized_session, login
+from backend.app.db import settings, tenant_transaction
+from backend.app.neon_services import live_return_capability
 from backend.app.returns.policy import ItemCondition, ReturnReason
 
 app = FastAPI(
@@ -91,6 +93,16 @@ def token(body: Login):
     return response(login(body))
 
 
+@app.get("/auth/providers", tags=["auth"])
+def auth_providers():
+    config = settings()
+    return response({
+        "neon": bool(config.neon_auth_base_url),
+        "agent": config.llm_provider.casefold() == "freellmapi"
+        and bool(config.llm_base_url and config.llm_api_key and config.llm_model),
+    })
+
+
 @app.get("/auth/me", tags=["auth"])
 def me(session: Authenticated):
     principal = session.principal
@@ -161,6 +173,12 @@ def return_detail(return_id: UUID, session: Authenticated):
     return response(visible_return(session, return_id))
 
 
+@app.get("/returns/{return_id}/live", tags=["returns"])
+def live_status(return_id: UUID, session: Authenticated):
+    visible_return(session, return_id)
+    return response(live_return_capability(session.tenant, return_id))
+
+
 @app.post("/returns/{return_id}/approval", tags=["approvals"], status_code=201)
 def approve_return(return_id: UUID, body: ApprovalInput, session: Authenticated):
     session.require("approver")
@@ -218,5 +236,23 @@ def audit(
 
 
 @app.post("/assistant", tags=["assistant"])
-def assistant(body: AssistantInput, session: Authenticated):
-    return response(assist(session, body))
+def assistant(body: AssistantInput, identity: TokenIdentity):
+    plan = support.plan_support(body)
+    model = support.classifier() if plan.intent == "escalate" and plan.vocabulary else None
+    if model is not None:
+        # Authorize before making the model request. Recheck membership once it returns.
+        with authorized_session(identity):
+            pass
+        plan = support.classify_unknown_intent(plan, model)
+    with authorized_session(identity) as session:
+        return response(support.resolve_support(session, plan))
+
+
+@app.post("/agent/tasks", tags=["agent"])
+def create_agent_task(body: agent.AgentTaskInput, identity: TokenIdentity):
+    return response(agent.execute_task(identity, body), 200)
+
+
+@app.get("/agent/tasks/{task_id}", tags=["agent"])
+def agent_task_status(task_id: UUID, session: Authenticated):
+    return response(agent.get_task(session, task_id))

@@ -45,7 +45,7 @@ The loader stages data, checks source count and currency precision, inserts with
 - **Import and replay verified on isolated local PostgreSQL.** Ran `alembic upgrade head`, the tenant seed, `python -m backend.scripts.olist import --tenant olist-demo --archive <official-zip>` twice, and `python -m backend.scripts.olist verify --tenant olist-demo`. Both imports and standalone verification reported zero orphaned relations and identical counts.
 - **Financial diagnostics verified.** Recorded merchandise was BRL 13,591,643.70, freight BRL 2,251,909.54 and payments BRL 16,008,872.12. There were 576 orders with item and payment rows whose recorded payments differed from merchandise plus freight, 775 orders without item rows and one without payment rows. These are preserved source differences.
 - **Synthetic seed replay verified.** Ran `python -m backend.scripts.seed demo-workflows` twice and checked PostgreSQL directly. Exactly three synthetic returns, one approval, one queued refund, five audit events, and zero outbox rows remained.
-- **Authenticated download and Neon import are blocked.** This workspace's local `.env` did not contain a Kaggle token or a Neon connection string at verification time.
+- **Kaggle-token download remains unverified.** No `KAGGLE_API_TOKEN` was configured during the dataset import. The separate [Neon production checkpoint](TEST_EVIDENCE.md#neon-production-branch-checkpoint) later verified the Olist import, repeated import, and integrity check against Neon.
 
 | Imported relation | Verified data rows |
 | --- | ---: |

@@ -8,8 +8,9 @@ import psycopg
 import pytest
 from conftest import QA_PASSWORD, login
 
-from backend.app import workflows
+from backend.app import auth, main, workflows
 from backend.app.db import connect, tenant_transaction
+from backend.scripts.seed import link_managed_user
 
 
 def submit(client, headers, order, *, line=1, key=None, reason="unwanted"):
@@ -56,7 +57,23 @@ def test_health_and_repeatable_migration(client, qa_tenants):
             WHERE n.nspname IN ('olist', 'arr') AND c.relkind='r'
         """).fetchall()
         assert len(relations) >= 14
-        assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in relations)
+        (signals,) = [row for row in relations if row["relname"] == "return_signals"]
+        assert not signals["relrowsecurity"]
+        assert all(
+            row["relrowsecurity"] and row["relforcerowsecurity"]
+            for row in relations
+            if row["relname"] != "return_signals"
+        )
+        columns = conn.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema='arr' AND table_name='return_signals'
+        """).fetchall()
+        assert {column["column_name"] for column in columns} == {"signal_key", "revision"}
+        for role in ("arr_runtime", "arr_worker"):
+            assert not conn.execute(
+                "SELECT has_table_privilege(%s, 'arr.return_signals', 'SELECT') AS allowed",
+                (role,),
+            ).fetchone()["allowed"]
 
 
 def test_authentication_and_tenant_login_isolation(client, qa_tenants):
@@ -83,6 +100,54 @@ def test_authentication_and_tenant_login_isolation(client, qa_tenants):
     )
     assert invalid.status_code == 422
     assert QA_PASSWORD not in invalid.text
+
+
+def test_managed_identity_does_not_grant_membership_in_another_tenant(
+    client,
+    isolated_tenant,
+    qa_tenants,
+    monkeypatch,
+):
+    subject = f"neon-{uuid4()}"
+    link_managed_user(isolated_tenant, "viewer", subject)
+    monkeypatch.setattr(auth, "managed_subject", lambda email, password: subject)
+    body = {"provider": "neon", "username": "viewer@example.com", "password": QA_PASSWORD}
+    accepted = client.post("/auth/token", json={**body, "tenant": isolated_tenant})
+    assert accepted.status_code == 200
+    headers = {"Authorization": "Bearer " + accepted.json()["access_token"]}
+    assert client.get("/auth/me", headers=headers).json()["username"] == "viewer"
+    rejected = client.post("/auth/token", json={**body, "tenant": qa_tenants.secondary})
+    assert rejected.status_code == 401
+    local = client.post(
+        "/auth/token",
+        json={
+            "tenant": isolated_tenant,
+            "username": "viewer",
+            "password": QA_PASSWORD,
+        },
+    )
+    assert local.status_code == 401
+
+
+def test_capability_requires_access_to_the_exact_return(
+    client, isolated_tenant, qa_tenants, monkeypatch
+):
+    primary = login(client, isolated_tenant, "agent")
+    secondary = login(client, qa_tenants.secondary, "agent")
+    row = submit(client, primary, "approved").json()
+    issued = []
+
+    def seal(tenant, return_id):
+        issued.append((tenant, str(return_id)))
+        return {"url": "wss://example.com", "query": {}}
+
+    monkeypatch.setattr(main, "live_return_capability", seal)
+    path = f"/returns/{row['id']}/live"
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=secondary).status_code == 404
+    assert issued == []
+    assert client.get(path, headers=primary).status_code == 200
+    assert issued == [(isolated_tenant, row["id"])]
 
 
 def test_order_lookup_and_eligibility(client, qa_tenants):

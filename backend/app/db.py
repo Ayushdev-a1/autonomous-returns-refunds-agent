@@ -23,16 +23,26 @@ class Settings(BaseSettings):
 
     database_url: str = ""
     database_direct_url: str = ""
+    database_url_unpooled: str = ""
     database_worker_url: str = ""
     jwt_secret: str = ""
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     kaggle_api_token: str = ""
     olist_sha256: str = ""
+    neon_auth_base_url: str = ""
+    neon_ai_gateway_base_url: str = ""
+    neon_ai_gateway_token: str = ""
+    neon_ai_gateway_model: str = ""
+    neon_branch_id: str = ""
+    neon_function_host_suffix: str = ""
+    neon_realtime_url: str = ""
+    arr_neon_function_key: str = ""
     llm_provider: str = ""
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
-    llm_timeout: float = Field(default=5, gt=0, le=60)
+    llm_agent_model: str = ""
+    llm_timeout: float = Field(default=30, gt=0, le=60)
 
     @property
     def postgres_dsn(self) -> str:
@@ -40,7 +50,9 @@ class Settings(BaseSettings):
 
     @property
     def direct_dsn(self) -> str:
-        return postgres_url(self.database_direct_url or self.database_url)
+        return postgres_url(
+            self.database_direct_url or self.database_url_unpooled or self.database_url
+        )
 
     @property
     def worker_dsn(self) -> str:
