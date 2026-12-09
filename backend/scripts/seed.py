@@ -107,6 +107,18 @@ def demo_workflows():
     return len(lines)
 
 
+def link_managed_user(tenant, username, subject):
+    with tenant_transaction(tenant, runtime=False) as conn:
+        result = conn.execute(
+            """UPDATE arr.memberships SET neon_subject=%s
+               WHERE tenant_id=%s AND username=%s
+                 AND (neon_subject IS NULL OR neon_subject=%s)""",
+            (subject, tenant, username, subject),
+        )
+        if result.rowcount != 1:
+            raise ValueError("Membership is missing or linked to another managed identity")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -118,6 +130,10 @@ def main():
     user.add_argument("--username", required=True)
     user.add_argument("--role", choices=ROLES, required=True)
     user.add_argument("--customer-unique-id")
+    link = commands.add_parser("link-neon-user")
+    link.add_argument("--tenant", type=parse_tenant, required=True)
+    link.add_argument("--username", required=True)
+    link.add_argument("--subject", required=True)
     commands.add_parser("demo-workflows")
     args = parser.parse_args()
     try:
@@ -133,6 +149,9 @@ def main():
                 customer_unique_id=args.customer_unique_id,
             )
             print("Membership provisioned")
+        elif args.command == "link-neon-user":
+            link_managed_user(args.tenant, args.username, args.subject)
+            print("Managed identity linked")
         else:
             print(f"Verified {demo_workflows()} synthetic scenarios in {DEMO_TENANT}")
     except psycopg.Error as exc:

@@ -1,8 +1,9 @@
 "use client";
 
+import { createRealtimeClient, type SealedLiveQuery } from "@neon/realtime/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
-  ApiError, type AssistantReply, type AuditEvent, type Condition, type Draft, type Identity,
+  ApiError, type AgentTaskReply, type AssistantReply, type AuditEvent, type Condition, type Draft, type Identity,
   type Order, type OrderDetail, type Reason, type Refund, type ReturnCase, dateLabel, humanize,
   money, request,
 } from "./api-client";
@@ -26,6 +27,16 @@ function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const [neonEnabled, setNeonEnabled] = useState(false);
+  const [useNeon, setUseNeon] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void request<{ neon: boolean }>("/auth/providers")
+      .then(providers => { if (active) setNeonEnabled(providers.neon); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -37,6 +48,7 @@ function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
         tenant: String(form.get("workspace")).trim().toLowerCase(),
         username: String(form.get("username")).trim().toLowerCase(),
         password: String(form.get("password")),
+        provider: useNeon ? "neon" : "local",
       };
       const startedAt = Date.now();
       const { access_token, expires_in } = await request<{ access_token: string; expires_in: number }>(
@@ -58,7 +70,11 @@ function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
       <p className="muted">View your orders, submit returns and track refunds.</p>
       <form onSubmit={signIn} className="vertical-form">
         <label>Workspace<input name="workspace" autoCapitalize="none" spellCheck={false} maxLength={63} required /></label>
-        <label>Username<input name="username" autoComplete="username" maxLength={128} required /></label>
+        {neonEnabled && <label>Sign-in method<select value={useNeon ? "neon" : "local"} onChange={event => setUseNeon(event.target.value === "neon")}>
+          <option value="local">Workspace account</option>
+          <option value="neon">Neon Auth</option>
+        </select></label>}
+        <label>{useNeon ? "Email" : "Username"}<input name="username" type={useNeon ? "email" : "text"} autoComplete="username" maxLength={128} required /></label>
         <label>Password<input name="password" type="password" autoComplete="current-password" maxLength={256} required /></label>
         {error && <p role="alert" className="error">{error}</p>}
         <button className="primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
@@ -181,6 +197,16 @@ function AssistantPane({ orderId, canReturn, busy, onSend, reply, onDraft }: {
     </form>
     {reply && <div className="inset answer" aria-live="polite">
       <p>{reply.message}</p>
+      {reply.plannerMetrics?.execution_source === "deterministic_fallback" &&
+        <p role="status" data-testid="planner-fallback" className="muted">
+          The live planner was unavailable. Deterministic workflow rules prepared this response.
+        </p>}
+      {reply.trace && <><h3>Agent steps</h3><ol className="timeline" data-testid="agent-trace">
+        {reply.trace.map(event => <li key={`${reply.taskId}-${event.seq}`} data-testid={`agent-tool-${event.tool_name}`}>
+          <strong>{humanize(event.tool_name)}</strong>
+          <span className="muted">{event.outcome} · {event.duration_ms} ms</span>
+        </li>)}
+      </ol></>}
       {reply.draft && canReturn && <button className="secondary" type="button" onClick={() => onDraft(reply.draft!)} disabled={busy}>Review return draft</button>}
     </div>}
   </section>;
@@ -196,6 +222,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const [moreReturns, setMoreReturns] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [reply, setReply] = useState<AssistantReply | null>(null);
+  const [agentEnabled, setAgentEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -203,6 +230,12 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const mobileDetail = useRef<HTMLDivElement>(null);
   const requestKeys = useRef(new Map<string, string>());
   const canReturn = session.role === "customer" || session.role === "agent";
+
+  useEffect(() => {
+    void request<{ agent: boolean }>("/auth/providers")
+      .then(providers => setAgentEnabled(providers.agent))
+      .catch(() => setAgentEnabled(false));
+  }, []);
 
   async function run(operation: () => Promise<void>) {
     if (running.current) return;
@@ -255,7 +288,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     window.requestAnimationFrame(scrollToDetail);
   }
 
-  async function showReturn(id: string) {
+  async function showReturn(id: string, background = false) {
     const path = `/returns/${encodeURIComponent(id)}`;
     const [info, refund, audit] = await Promise.all([
       request<ReturnCase>(path, session.token),
@@ -268,8 +301,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
         throw error;
       }),
     ]);
-    setDetails({ info, refund, audit });
-    window.requestAnimationFrame(scrollToDetail);
+    setDetails(current => !background || current?.info.id === id ? { info, refund, audit } : current);
+    if (!background) window.requestAnimationFrame(scrollToDetail);
     setReturns(current => {
       if (current.some(item => item.id === id)) {
         return current.map(item => item.id === id ? info : item);
@@ -277,6 +310,41 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       return current;
     });
   }
+
+  const activeReturnId = view === "returns" ? details?.info.id : undefined;
+  useEffect(() => {
+    if (!activeReturnId) return;
+    const id = activeReturnId;
+    const path = `/returns/${encodeURIComponent(id)}/live`;
+    type Signal = { revision: string };
+    const fetchCapability = () => request<{ url: string; query: SealedLiveQuery<Signal> }>(path, session.token);
+    let stopped = false;
+    let cleanup: (() => void) | undefined;
+    void fetchCapability().then(({ url, query }) => {
+      if (stopped) return;
+      const client = createRealtimeClient({ url });
+      const subscription = client.subscribe(query);
+      let lastRevision: string | undefined;
+      subscription.onChange(snapshot => {
+        if (stopped || snapshot.status !== "live") return;
+        const revision = snapshot.data?.[0]?.revision ?? "";
+        if (revision === lastRevision) return;
+        lastRevision = revision;
+        void showReturn(id, true).catch(() => {});
+      });
+      const renewal = window.setInterval(() => {
+        void fetchCapability().then(next => {
+          if (!stopped) return subscription.renew(next.query);
+        }).catch(() => cleanup?.());
+      }, 40_000);
+      cleanup = () => {
+        window.clearInterval(renewal);
+        subscription.unsubscribe();
+        client.close();
+      };
+    }).catch(() => {});
+    return () => { stopped = true; cleanup?.(); };
+  }, [activeReturnId, session.token]);
 
   function scrollToDetail() {
     if (window.matchMedia("(max-width: 1000px)").matches) {
@@ -318,9 +386,30 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   }
 
   async function sendMessage(message: string) {
-    setReply(await request<AssistantReply>("/assistant", session.token, {
-      message, order_id: order?.order_id,
-    }));
+    if (agentEnabled) {
+      const result = await request<AgentTaskReply>("/agent/tasks", session.token, {
+        message,
+        order_id: order?.order_id,
+        idempotency_key: keyFor(`agent:${order?.order_id ?? ""}:${message}`),
+      });
+      const observation = result.result;
+      setReply({
+        intent: observation.kind,
+        message: observation.message ?? (observation.order
+          ? `Order status is ${observation.order.status}.`
+          : observation.kind === "policy"
+            ? `Returns must be requested within ${observation.policy?.return_window_days ?? 30} days of purchase.`
+            : "Please provide more details so I can continue."),
+        draft: observation.draft,
+        taskId: result.id,
+        trace: result.trace,
+        plannerMetrics: result.planner_metrics,
+      });
+    } else {
+      setReply(await request<AssistantReply>("/assistant", session.token, {
+        message, order_id: order?.order_id,
+      }));
+    }
   }
 
   useEffect(() => { void run(listOrders); }, []); // Session change remounts this workspace.

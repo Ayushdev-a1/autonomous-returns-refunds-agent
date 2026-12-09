@@ -16,7 +16,12 @@ def main() -> int:
         return 1
 
     errors = []
-    for name in ("database_url", "database_direct_url", "database_worker_url"):
+    for name in (
+        "database_url",
+        "database_direct_url",
+        "database_worker_url",
+        "database_url_unpooled",
+    ):
         raw = getattr(config, name)
         if raw:
             try:
@@ -41,6 +46,9 @@ def main() -> int:
     print("JWT signing:", "configured" if config.jwt_secret else "not configured")
     print("Kaggle authentication:", "configured" if config.kaggle_api_token else "not configured")
     print("FreeLLMAPI gateway:", "configured" if all(gateway) else "not configured")
+    print("Neon Auth:", "configured" if config.neon_auth_base_url else "not configured")
+    print("Neon Realtime:", "configured" if config.neon_realtime_url else "not configured")
+    print("Neon AI model:", "configured" if config.neon_ai_gateway_model else "not configured")
     return 0
 
 

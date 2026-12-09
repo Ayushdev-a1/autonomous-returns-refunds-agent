@@ -1,5 +1,7 @@
 """Order reads shared between the API and the assistant."""
 
+from psycopg import sql
+
 from backend.app.auth import Session
 from backend.app.workflows import WorkflowError
 
@@ -14,17 +16,35 @@ def list_orders(session: Session, limit: int, after: str):
     ).fetchall()
 
 
-def find_order(session: Session, order_id: str):
+def _find_owned_order(session: Session, order_id: str, projection: sql.SQL):
     row = session.conn.execute(
-        """SELECT o.*, c.customer_unique_id, c.city, c.state
-           FROM olist.orders o JOIN olist.customers c USING (tenant_id, customer_id)
-           WHERE o.tenant_id=%s AND o.order_id=%s
-             AND (%s::text IS NULL OR c.customer_unique_id=%s)""",
+        sql.SQL(
+            """SELECT {} FROM olist.orders o JOIN olist.customers c USING (tenant_id, customer_id)
+               WHERE o.tenant_id=%s AND o.order_id=%s
+                 AND (%s::text IS NULL OR c.customer_unique_id=%s)"""
+        ).format(projection),
         (session.tenant, order_id, session.customer_id, session.customer_id),
     ).fetchone()
     if row is None:
         raise WorkflowError(404, "order_not_found")
     return row
+
+
+def find_order(session: Session, order_id: str):
+    return _find_owned_order(
+        session, order_id, sql.SQL("o.*, c.customer_unique_id, c.city, c.state")
+    )
+
+
+def order_summary(session: Session, order_id: str):
+    order = _find_owned_order(session, order_id, sql.SQL("o.order_id, o.status"))
+    order["items"] = session.conn.execute(
+        """SELECT i.line_no, p.category FROM olist.order_items i
+           JOIN olist.products p USING (tenant_id, product_id)
+           WHERE i.tenant_id=%s AND i.order_id=%s ORDER BY i.line_no""",
+        (session.tenant, order_id),
+    ).fetchall()
+    return order
 
 
 def order_detail(session: Session, order_id: str):

@@ -27,7 +27,31 @@ export type AuditEvent = { id: number; actor: string | null; event_type: string;
 export type Reason = "unwanted" | "damaged" | "wrong_item" | "other";
 export type Condition = "unopened" | "opened" | "damaged";
 export type Draft = { order_id: string; line_no: number; reason: Reason; condition: Condition };
-export type AssistantReply = { message: string; intent: string; draft?: Draft | null };
+export type AssistantReply = {
+  message: string;
+  intent: string;
+  draft?: Draft | null;
+  taskId?: string;
+  trace?: { seq: number; tool_name: string; outcome: string; duration_ms: number }[];
+  plannerMetrics?: { execution_source?: "live_llm" | "deterministic_fallback"; model?: string | null };
+};
+export type PlannerMetrics = { execution_source?: "live_llm" | "deterministic_fallback"; model?: string | null };
+export type AgentTaskReply = {
+  id: string;
+  status: string;
+  tool_calls: number;
+  result: {
+    kind: string;
+    message?: string;
+    intent?: string;
+    order?: { order_id: string; status: string; items: { line_no: number; category: string | null }[] };
+    draft?: Draft;
+    eligibility?: { human_approval_required: boolean };
+    policy?: { return_window_days: number };
+  };
+  trace: { seq: number; tool_name: string; outcome: string; duration_ms: number }[];
+  planner_metrics?: PlannerMetrics;
+};
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {

@@ -18,7 +18,13 @@ from backend.app.db import ROOT, postgres_url, settings, tenant_transaction
 from backend.app.main import app
 
 QA_PASSWORD = "QA-local acceptance password"
-DATABASE_SETTINGS = ("DATABASE_URL", "DATABASE_DIRECT_URL", "DATABASE_WORKER_URL")
+DATABASE_SETTINGS = (
+    "DATABASE_URL",
+    "DATABASE_DIRECT_URL",
+    "DATABASE_WORKER_URL",
+    "DATABASE_URL_UNPOOLED",
+)
+NEON_RUNTIME_SETTINGS = ("NEON_AUTH_BASE_URL", "ARR_NEON_FUNCTION_KEY", "NEON_AI_GATEWAY_MODEL")
 ROLES = ("agent", "approver", "finance", "viewer")
 
 
@@ -53,6 +59,8 @@ def test_database_url(pytestconfig):
     with pytest.MonkeyPatch.context() as patch:
         for name in DATABASE_SETTINGS:
             patch.setenv(name, url)
+        for name in NEON_RUNTIME_SETTINGS:
+            patch.setenv(name, "")
         patch.setenv("LLM_PROVIDER", "")
         patch.setenv("JWT_SECRET", "arr-qa:" + uuid4().hex)
         settings.cache_clear()

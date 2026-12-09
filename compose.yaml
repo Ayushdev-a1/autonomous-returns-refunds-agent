@@ -1,0 +1,73 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set the restricted runtime database URL in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      LLM_PROVIDER: freellmapi
+      LLM_BASE_URL: ${ARR_DEPLOY_LLM_BASE_URL:?Set ARR_DEPLOY_LLM_BASE_URL to a privately reachable FreeLLMAPI URL}
+      LLM_API_KEY: ${LLM_API_KEY:?Set the FreeLLMAPI key in .env}
+      LLM_MODEL: ${LLM_MODEL:-auto:default}
+      LLM_AGENT_MODEL: ${LLM_AGENT_MODEL:-auto:arr-planning-free}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
+      NEON_AUTH_BASE_URL: ${NEON_AUTH_BASE_URL:-}
+      ARR_NEON_FUNCTION_KEY: ${ARR_NEON_FUNCTION_KEY:-}
+      NEON_FUNCTION_HOST_SUFFIX: ${NEON_FUNCTION_HOST_SUFFIX:-}
+      NEON_REALTIME_URL: ${NEON_REALTIME_URL:-}
+      NEON_BRANCH_ID: ${NEON_BRANCH_ID:-}
+    restart: unless-stopped
+    networks: [private]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        ARR_API_ORIGIN: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [private]
+
+  proxy:
+    image: nginx:1.31.10-alpine3.24@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    depends_on:
+      frontend:
+        condition: service_healthy
+    ports:
+      - "${ARR_HTTP_BIND:-127.0.0.1}:8080:8080"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/proxy-headers.conf:/etc/nginx/proxy-headers.conf:ro
+      - ./deploy/trusted-proxies.conf:/etc/nginx/trusted-proxies.conf:ro
+    restart: unless-stopped
+    networks: [private]
+
+  refund-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    profiles: [worker]
+    environment:
+      DATABASE_WORKER_URL: ${DATABASE_WORKER_URL:-}
+      ARR_WORKER_TENANT: ${ARR_WORKER_TENANT:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        test -n "$$DATABASE_WORKER_URL" && test -n "$$ARR_WORKER_TENANT" || exit 2
+        set -e
+        while true; do
+          python -m backend.scripts.simulate_refunds --tenant "$$ARR_WORKER_TENANT"
+          sleep 15
+        done
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    networks: [private]
+
+networks:
+  private:
+    driver: bridge
