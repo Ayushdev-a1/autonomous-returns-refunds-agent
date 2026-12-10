@@ -35,7 +35,20 @@ export type AssistantReply = {
   trace?: { seq: number; tool_name: string; outcome: string; duration_ms: number }[];
   plannerMetrics?: { execution_source?: "live_llm" | "deterministic_fallback"; model?: string | null };
 };
-export type PlannerMetrics = { execution_source?: "live_llm" | "deterministic_fallback"; model?: string | null };
+export type PlannerMetrics = {
+  execution_source?: "live_llm" | "deterministic_fallback";
+  model?: string | null;
+  routed_via?: string;
+  attempts?: number;
+  latency_ms?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  reasoning_tokens?: number;
+  http_status?: number;
+  json_valid?: boolean;
+  fallback_reason?: string;
+};
 export type AgentTaskReply = {
   id: string;
   status: string;
@@ -44,13 +57,57 @@ export type AgentTaskReply = {
     kind: string;
     message?: string;
     intent?: string;
-    order?: { order_id: string; status: string; items: { line_no: number; category: string | null }[] };
+    order?: { order_id: string; status: string; items: { line_no: number; category: string | null; product_id?: string; price?: string }[] };
     draft?: Draft;
-    eligibility?: { human_approval_required: boolean };
-    policy?: { return_window_days: number };
-  };
-  trace: { seq: number; tool_name: string; outcome: string; duration_ms: number }[];
+    eligibility?: {
+      eligibility?: string;
+      line_no?: number;
+      refund_amount?: string;
+      reason_code?: string;
+      human_approval_required: boolean;
+      refund_breakdown?: {
+        item_subtotal: string;
+        tax: string | null;
+        original_freight: string;
+        refundable_freight: string;
+        policy_calculated_amount: string;
+        determination: "final" | "human_review_required";
+      };
+    };
+    policy?: { return_window_days: number; refund_shipping?: boolean; review_damaged_claims?: boolean; review_amount_threshold?: string };
+    refund_amount?: string;
+    reason_code?: string;
+    human_approval_required?: boolean;
+    confirmed_return_id?: string;
+    order_options?: { order_id: string; status: string }[];
+  } | null;
+  trace: { seq: number; tool_name: string; outcome: string; duration_ms: number; created_at?: string }[];
   planner_metrics?: PlannerMetrics;
+  created_at?: string;
+  updated_at?: string;
+  retry_count?: number;
+  request_message?: string;
+  conversation_id?: string;
+  order_id?: string | null;
+};
+
+export type AgentTelemetry = {
+  tasks_by_status: Record<string, number>;
+  planner_sources: Record<string, number>;
+  execution_latency: { samples: number; p50_ms: number | null; p95_ms: number | null; measurement: string };
+  recovery: { attempts: number; recovered_tasks: number };
+  provider_observation: { configured: boolean; source: string | null; model: string | null; observed_at: string | null; meaning: string };
+  recent_tasks: {
+    id: string;
+    status: string;
+    tool_calls: number;
+    retry_count: number;
+    planner_metrics?: PlannerMetrics;
+    result_kind?: string | null;
+    created_at?: string;
+    updated_at?: string;
+    trace: { seq: number; tool_name: string; outcome: string; duration_ms: number; created_at?: string }[];
+  }[];
 };
 
 export class ApiError extends Error {
