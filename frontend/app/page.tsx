@@ -3,13 +3,13 @@
 import { createRealtimeClient, type SealedLiveQuery } from "@neon/realtime/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
-  ApiError, type AgentTaskReply, type AssistantReply, type AuditEvent, type Condition, type Draft, type Identity,
+  ApiError, type AgentTaskReply, type AgentTelemetry, type AuditEvent, type Condition, type Draft, type Identity,
   type Order, type OrderDetail, type Reason, type Refund, type ReturnCase, dateLabel, humanize,
   money, request,
 } from "./api-client";
 
 type Session = Identity & { token: string; expiresAt: number };
-type View = "orders" | "returns" | "assistant";
+type View = "orders" | "returns" | "assistant" | "agent";
 type CaseDetails = { info: ReturnCase; refund: Refund | null; audit: AuditEvent[] | null };
 const PAGE_SIZE = 30;
 const reasons: Reason[] = ["unwanted", "damaged", "wrong_item", "other"];
@@ -146,7 +146,7 @@ function ReturnPane({ details, role, busy, onReview, onRefund, onRefresh }: {
       <div><dt>Requested</dt><dd>{dateLabel(info.requested_on)}</dd></div>
       <div><dt>Reason</dt><dd>{humanize(info.reason)}</dd></div>
       <div><dt>Policy decision</dt><dd>{humanize(info.policy_code)}</dd></div>
-      <div><dt>Refund amount</dt><dd>{money(info.refund_amount)}</dd></div>
+      <div><dt>Refund amount</dt><dd>{info.status === "in_review" ? "Pending human review" : money(info.refund_amount)}</dd></div>
     </dl>
     {info.origin === "synthetic" && <p className="badge">Historical demonstration</p>}
     {role === "approver" && info.status === "in_review" && info.origin !== "synthetic" &&
@@ -166,7 +166,9 @@ function ReturnPane({ details, role, busy, onReview, onRefund, onRefresh }: {
       </form>}
     <div className="section-head"><h3>Refund tracking</h3>
       <button className="secondary compact" type="button" onClick={onRefresh} disabled={busy}>Refresh status</button></div>
-    {refund ? <p className="refund"><Status value={refund.status} testId="refund-status" /><strong>{money(refund.amount)}</strong></p>
+    {refund ? <div className="refund-details"><p className="refund"><Status value={refund.status} testId="refund-status" /><strong>{money(refund.amount)}</strong></p>
+      <p className="simulator-reference"><span>Simulated transaction</span><code>{refund.id}</code></p>
+    </div>
       : <p className="muted">No refund has been recorded.</p>}
     {role === "finance" && info.status === "approved" && Number(info.refund_amount) > 0 &&
       !refund && info.origin !== "synthetic" && <button className="primary" type="button" onClick={onRefund} disabled={busy}>Queue refund</button>}
@@ -178,42 +180,274 @@ function ReturnPane({ details, role, busy, onReview, onRefund, onRefresh }: {
   </article>;
 }
 
-function AssistantPane({ orderId, canReturn, busy, onSend, reply, onDraft }: {
-  orderId: string | undefined;
+function AgentResult({ task, canReturn, busy, onDraft, onOpenReturn, onChooseOrder }: {
+  task: AgentTaskReply;
   canReturn: boolean;
   busy: boolean;
-  onSend: (message: string) => void;
-  reply: AssistantReply | null;
-  onDraft: (draft: Draft) => void;
+  onDraft: (draft: Draft, taskId: string) => void;
+  onOpenReturn: (id: string) => void;
+  onChooseOrder: (id: string) => void;
+}) {
+  const result = task.result;
+  const responseMessage = result?.message ?? (result ? ({
+    order: "I found an order available to your account. You can review its status and items below.",
+    policy: "Here is the return policy information you asked for.",
+    eligibility: "I checked this request against the return policy. Review the eligibility and calculation below.",
+    return: "Your return request is recorded. You can track its progress below.",
+  }[result.kind] ?? "I checked your request. The details and next steps are shown below.") :
+    "This task is still running; its saved result will appear here when execution finishes.");
+  const source = task.planner_metrics?.execution_source;
+  const duration = task.created_at && task.updated_at
+    ? Math.max(0, new Date(task.updated_at).getTime() - new Date(task.created_at).getTime())
+    : null;
+  return <article className="agent-result" data-testid="agent-task-result">
+    <header className="agent-result-head">
+      <Status value={task.status} testId="agent-task-status" />
+      <span className="muted">{task.created_at ? dateLabel(task.created_at) : "Saved task"}</span>
+    </header>
+    {task.request_message && <div className="chat-bubble customer-bubble"><span className="eyebrow">You</span><p>{task.request_message}</p></div>}
+    <div className="chat-bubble agent-bubble">
+      <span className="eyebrow">Returns assistant</span>
+      <p>{responseMessage}</p>
+    </div>
+    {result?.order_options?.length ? <section className="order-choice-card" aria-label="Choose an authorized order">
+      <span className="eyebrow">Which order did you mean?</span>
+      <p className="muted">These are the matching orders available to your account.</p>
+      <div className="order-choice-list">{result.order_options.map(option => <button key={option.order_id} type="button"
+        className="secondary" data-testid={`choose-order-${option.order_id}`} disabled={busy}
+        onClick={() => onChooseOrder(option.order_id)}>
+        <span className="reference">{option.order_id}</span><Status value={option.status} />
+      </button>)}</div>
+    </section> : null}
+    {result?.order && <section className="evidence-card" aria-label="Authorized order details">
+      <header><span className="eyebrow">Order details</span><Status value={result.order.status} /></header>
+      <strong className="reference">{result.order.order_id}</strong>
+      {result.order.items.map(item => <div className="evidence-row" key={item.line_no}>
+        <span>Item {item.line_no}{item.category ? ` · ${humanize(item.category)}` : ""}</span>
+        {item.price ? <strong>{money(item.price)}</strong> : null}
+      </div>)}
+    </section>}
+    {result?.policy && <section className="evidence-card" aria-label="Policy evidence">
+      <span className="eyebrow">Policy evidence</span>
+      <div className="evidence-row"><span>Return window</span><strong>{result.policy.return_window_days} days</strong></div>
+      <div className="evidence-row"><span>Shipping included</span><strong>{result.policy.refund_shipping === undefined ? "Not returned by task" : result.policy.refund_shipping ? "Yes" : "No"}</strong></div>
+      {result.policy.review_amount_threshold && <div className="evidence-row"><span>Human review threshold</span><strong>{money(result.policy.review_amount_threshold)}</strong></div>}
+    </section>}
+    {(result?.eligibility || result?.refund_amount) && <section className="evidence-card" aria-label="Eligibility and refund calculation">
+      <span className="eyebrow">Eligibility &amp; calculation</span>
+      {result.eligibility?.eligibility && <div className="evidence-row"><span>Eligibility</span><strong>{humanize(result.eligibility.eligibility)}</strong></div>}
+      {result.eligibility?.reason_code && <div className="evidence-row"><span>Policy reason</span><strong>{humanize(result.eligibility.reason_code)}</strong></div>}
+      {result.refund_amount && !result.eligibility?.refund_breakdown && <div className="evidence-row"><span>Refund amount</span><strong>{money(result.refund_amount)}</strong></div>}
+      {result.eligibility?.refund_amount && !result.eligibility.refund_breakdown && <div className="evidence-row"><span>Refund amount</span><strong>{money(result.eligibility.refund_amount)}</strong></div>}
+      {result.eligibility?.refund_breakdown && <>
+        <div className="evidence-row"><span>Item subtotal · reference</span><strong>{money(result.eligibility.refund_breakdown.item_subtotal)}</strong></div>
+        <div className="evidence-row"><span>Tax · source data</span><strong>{result.eligibility.refund_breakdown.tax === null ? "Tax data unavailable" : money(result.eligibility.refund_breakdown.tax)}</strong></div>
+        <div className="evidence-row"><span>Original freight</span><strong>{money(result.eligibility.refund_breakdown.original_freight)}</strong></div>
+        <div className="evidence-row"><span>Refundable freight</span><strong>{money(result.eligibility.refund_breakdown.refundable_freight)}</strong></div>
+        <div className="evidence-row"><span>{result.eligibility.refund_breakdown.determination === "final" ? "Policy-calculated amount" : "Provisional policy calculation"}</span>
+          <strong>{money(result.eligibility.refund_breakdown.policy_calculated_amount)}</strong></div>
+        {result.eligibility.refund_breakdown.determination === "human_review_required" &&
+          <p className="muted">Final refund amount is set by the backend when an authorized approver records the decision.</p>}
+      </>}
+      {(result.human_approval_required ?? result.eligibility?.human_approval_required) !== undefined &&
+        <div className="evidence-row"><span>Human approval</span><strong>{(result.human_approval_required ?? result.eligibility?.human_approval_required) ? "Required" : "Not required"}</strong></div>}
+    </section>}
+    {result?.draft && canReturn && task.status === "awaiting_customer_confirmation" && <section className="draft-card" aria-label="Return draft">
+      <div><span className="eyebrow">Return draft · your confirmation required</span><strong>Item {result.draft.line_no} · {humanize(result.draft.reason)}</strong></div>
+      <div className="evidence-row"><span>Condition</span><strong>{humanize(result.draft.condition)}</strong></div>
+      <button className="primary" type="button" disabled={busy} onClick={() => onDraft(result.draft!, task.id)}>Review and submit</button>
+    </section>}
+    {result?.confirmed_return_id && <section className="draft-card submitted-card" aria-label="Confirmed return request">
+      <div><span className="eyebrow">Customer confirmation recorded</span><strong>Your return request was submitted.</strong></div>
+      <button className="secondary" type="button" disabled={busy} onClick={() => onOpenReturn(result.confirmed_return_id!)}>Track return status</button>
+    </section>}
+    <details className="trace-panel" aria-label="Agent execution details" data-testid="agent-execution-details">
+      <summary className="trace-summary">
+        <span><span className="eyebrow">Execution details</span><strong>{task.tool_calls} authorized tool calls</strong></span>
+        <span className="trace-summary-meta">{source === "live_llm" ? <span className="source-badge live">Live model</span>
+          : source === "deterministic_fallback" ? <span className="source-badge fallback">Deterministic fallback</span>
+            : <span className="source-badge">Source unavailable</span>}<span className="trace-expand-label">Expand</span></span>
+      </summary>
+      <div className="trace-content">
+      <ol className="agent-trace" data-testid="agent-trace">
+        {task.trace.map(event => <li key={`${task.id}-${event.seq}`} data-testid={`agent-tool-${event.tool_name}`}>
+          <span className="trace-marker" aria-hidden="true">{event.outcome === "succeeded" ? "✓" : event.outcome === "failed" ? "!" : "…"}</span>
+          <div><strong>{humanize(event.tool_name)}</strong><span className="muted">{humanize(event.outcome)}</span></div>
+          <time>{event.duration_ms} ms</time>
+        </li>)}
+        {!task.trace.length && <li className="muted">No persisted tool events for this task.</li>}
+      </ol>
+      <footer className="task-metadata">
+        <span>Task <code>{task.id.slice(0, 8)}</code></span>
+        {task.planner_metrics?.model && <span>Model <code>{task.planner_metrics.model}</code></span>}
+        {task.planner_metrics?.routed_via && <span>Route <code>{task.planner_metrics.routed_via}</code></span>}
+        {task.planner_metrics?.attempts !== undefined && <span>Planner attempts {task.planner_metrics.attempts}</span>}
+        {task.planner_metrics?.latency_ms !== undefined && <span>Inference {task.planner_metrics.latency_ms} ms</span>}
+        {task.planner_metrics?.total_tokens !== undefined && <span>Tokens {task.planner_metrics.total_tokens}</span>}
+        {task.planner_metrics?.prompt_tokens !== undefined && <span>Input tokens {task.planner_metrics.prompt_tokens}</span>}
+        {task.planner_metrics?.completion_tokens !== undefined && <span>Output tokens {task.planner_metrics.completion_tokens}</span>}
+        {task.planner_metrics?.reasoning_tokens !== undefined && <span>Reasoning tokens {task.planner_metrics.reasoning_tokens}</span>}
+        {task.planner_metrics?.json_valid !== undefined && <span>Structured plan {task.planner_metrics.json_valid ? "valid" : "invalid"}</span>}
+        {task.retry_count !== undefined && <span>Recovery retries {task.retry_count}</span>}
+        {duration !== null && <span>End-to-end {duration} ms</span>}
+      </footer>
+      {task.planner_metrics?.fallback_reason && <p className="fallback-note">Fallback reason: {humanize(task.planner_metrics.fallback_reason)}</p>}
+      {source === "deterministic_fallback" && <p className="fallback-note" role="status" data-testid="planner-fallback">
+        Live planning did not complete. The server used its deterministic plan and policy rules; no model-generated tool call was executed.
+      </p>}
+      </div>
+    </details>
+  </article>;
+}
+
+function AssistantPane({ orders, orderId, conversationId, canReturn, busy, onSend, tasks, historyReady, onDraft, onOpenReturn, onChooseOrder, onSelectOrder, onConversationChange }: {
+  orders: Order[];
+  orderId: string | undefined;
+  conversationId: string | null;
+  canReturn: boolean;
+  busy: boolean;
+  onSend: (message: string) => Promise<boolean>;
+  tasks: AgentTaskReply[];
+  historyReady: boolean;
+  onDraft: (draft: Draft, taskId: string) => void;
+  onOpenReturn: (id: string) => void;
+  onChooseOrder: (id: string) => void;
+  onSelectOrder: (id: string) => void;
+  onConversationChange: (id: string | null) => void;
 }) {
   const [message, setMessage] = useState("");
-  return <section className="card detail assistant" aria-label="AI support">
-    <h2>Return support</h2>
-    <p className="muted">Ask about return policy or get help preparing a request.</p>
-    {orderId && <p className="reference">Order context: {orderId}</p>}
-    <form className="vertical-form" onSubmit={event => { event.preventDefault(); onSend(message.trim()); }}>
-      <label>Message<textarea value={message} onChange={event => setMessage(event.target.value)} maxLength={800} rows={4} required /></label>
-      <button className="primary" disabled={busy || !message.trim()}>Send message</button>
+  const endOfThread = useRef<HTMLDivElement>(null);
+  const grouped = new Map<string, AgentTaskReply[]>();
+  for (const task of tasks) {
+    const id = task.conversation_id ?? task.id;
+    grouped.set(id, [...(grouped.get(id) ?? []), task]);
+  }
+  const conversations = Array.from(grouped.entries()).sort((a, b) =>
+    new Date(a[1][a[1].length - 1]?.created_at ?? 0).getTime() - new Date(b[1][b[1].length - 1]?.created_at ?? 0).getTime()
+  );
+  const selectedTasks = conversationId ? grouped.get(conversationId) ?? [] : [];
+  useEffect(() => { endOfThread.current?.scrollIntoView({ block: "nearest" }); }, [selectedTasks.length, conversationId]);
+  return <section className="agent-workspace" aria-label="AI returns workspace">
+    <header className="agent-welcome">
+      <div><span className="eyebrow">Returns copilot</span><h2>How can I help with your order?</h2>
+        <p>Ask a question or describe a return. I’ll check your order and policy, then show every authorized step.</p></div>
+      <span className="agent-live-indicator"><i aria-hidden="true" /> {historyReady ? "Persisted task history" : "Connecting to task history"}</span>
+    </header>
+    <div className="agent-context-bar">
+      <label htmlFor="agent-order-context">Order context (optional)</label>
+      <select id="agent-order-context" value={orderId ?? ""} onChange={event => onSelectOrder(event.target.value)} disabled={busy}>
+        <option value="">Let the assistant find it from your message</option>
+        {orders.map(order => <option key={order.order_id} value={order.order_id}>{order.order_id} · {humanize(order.status)}</option>)}
+      </select>
+      <span className="muted">You can name an order in your message. If several match, I’ll ask you to choose from orders available to your account.</span>
+    </div>
+    <div className="conversation-shell">
+      <aside className="conversation-history" aria-label="Saved conversations">
+        <div className="history-heading"><span>History</span><button className="secondary compact" type="button" onClick={() => onConversationChange(null)} disabled={busy}>New chat</button></div>
+        {conversations.length ? <ul>{[...conversations].reverse().map(([id, items]) => {
+          const latest = items[items.length - 1];
+          return <li key={id}><button type="button" aria-current={conversationId === id ? "true" : undefined}
+            className={conversationId === id ? "conversation-selected" : ""} onClick={() => onConversationChange(id)} disabled={busy}>
+            <strong>{latest.request_message?.slice(0, 56) || "Returns conversation"}</strong>
+            <span>{latest.created_at ? dateLabel(latest.created_at) : "Saved"} · {items.length} task{items.length === 1 ? "" : "s"}</span>
+          </button></li>;
+        })}</ul> : <p className="muted history-empty">{historyReady ? "No conversations yet." : "Loading saved tasks…"}</p>}
+      </aside>
+      <div className="conversation-panel" aria-label="Conversation history" aria-live="polite">
+        {selectedTasks.length ? selectedTasks.map(task => <AgentResult key={task.id} task={task} canReturn={canReturn} busy={busy} onDraft={onDraft} onOpenReturn={onOpenReturn} onChooseOrder={onChooseOrder} />)
+          : <div className="conversation-empty"><span className="empty-orbit" aria-hidden="true">✦</span><h3>{conversationId ? "Task history unavailable" : "Your support thread starts here"}</h3>
+            <p>{conversationId ? "The selected conversation has no readable task history for this account." : "Your requests and persisted task results will appear here after you send a message."}</p></div>}
+        <div ref={endOfThread} />
+        {busy && <div className="working-note" role="status"><span className="working-dot" /> Running the authorized agent task…</div>}
+      </div>
+    </div>
+    <form className="composer" onSubmit={event => {
+      event.preventDefault();
+      const text = message.trim();
+      if (text && !busy) void onSend(text).then(succeeded => { if (succeeded) setMessage(""); });
+    }}>
+      <label className="sr-only" htmlFor="support-message">Message</label>
+      <textarea id="support-message" data-testid="support-message" placeholder="Tell us what happened or ask about a return…" value={message}
+        onChange={event => setMessage(event.target.value)} maxLength={800} rows={3} required disabled={busy} />
+      <div className="composer-foot"><span className="muted">The assistant can prepare a draft. You confirm before submission; flagged claims go to human review.</span>
+        <button className="primary" type="submit" disabled={busy || !message.trim()}>{busy ? "Working…" : "Send message"}</button></div>
     </form>
-    {reply && <div className="inset answer" aria-live="polite">
-      <p>{reply.message}</p>
-      {reply.plannerMetrics?.execution_source === "deterministic_fallback" &&
-        <p role="status" data-testid="planner-fallback" className="muted">
-          The live planner was unavailable. Deterministic workflow rules prepared this response.
-        </p>}
-      {reply.trace && <><h3>Agent steps</h3><ol className="timeline" data-testid="agent-trace">
-        {reply.trace.map(event => <li key={`${reply.taskId}-${event.seq}`} data-testid={`agent-tool-${event.tool_name}`}>
-          <strong>{humanize(event.tool_name)}</strong>
-          <span className="muted">{event.outcome} · {event.duration_ms} ms</span>
-        </li>)}
-      </ol></>}
-      {reply.draft && canReturn && <button className="secondary" type="button" onClick={() => onDraft(reply.draft!)} disabled={busy}>Review return draft</button>}
-    </div>}
+  </section>;
+}
+
+function AgentControlCenter({ tasks, telemetry, telemetryError, busy, onRefresh }: {
+  tasks: AgentTaskReply[];
+  telemetry: AgentTelemetry | null;
+  telemetryError: boolean;
+  busy: boolean;
+  onRefresh: () => void;
+}) {
+  const byStatus = telemetry?.tasks_by_status ?? {};
+  const plannerSources = telemetry?.planner_sources ?? {};
+  const totalTasks = Object.values(byStatus).reduce((sum, count) => sum + count, 0);
+  return <section className="control-center" aria-label="Agent control center">
+    <header className="agent-welcome compact-welcome"><div><span className="eyebrow">Operations · Tenant-scoped</span><h2>Agent Control Center</h2>
+      <p>Operational telemetry from persisted agent tasks. Customer prompts and order identifiers are excluded from aggregate metrics.</p></div>
+      <button className="secondary" type="button" onClick={onRefresh} disabled={busy}>Refresh telemetry</button>
+    </header>
+    {telemetryError && <p role="status" className="banner error">Tenant telemetry is unavailable to this role or service. Showing only your own saved tasks below.</p>}
+    {telemetry ? <>
+      <div className="metric-grid">
+        {[
+          ["Tasks", totalTasks], ["Running", byStatus.running ?? 0],
+          ["Needs clarification", byStatus.awaiting_clarification ?? 0],
+          ["Awaiting confirmation", byStatus.awaiting_customer_confirmation ?? 0],
+          ["Failed", byStatus.failed ?? 0], ["Fallback tasks", plannerSources.deterministic_fallback ?? 0],
+        ].map(([label, value]) =>
+          <article className="metric-card" key={String(label)}><span>{label}</span><strong>{value}</strong></article>)}
+      </div>
+      <div className="control-grid">
+        <article className="card"><header className="section-head"><h3>Planner routing</h3><Status value={telemetry.provider_observation.configured ? "configured" : "unavailable"} /></header>
+          <p className="muted">{telemetry.provider_observation.meaning}</p>
+          <div className="evidence-row"><span>Live inference tasks</span><strong>{plannerSources.live_llm ?? 0}</strong></div>
+          <div className="evidence-row"><span>Deterministic fallback tasks</span><strong>{plannerSources.deterministic_fallback ?? 0}</strong></div>
+          {telemetry.provider_observation.source && <div className="evidence-row"><span>Last observed source</span><strong>{humanize(telemetry.provider_observation.source)}</strong></div>}
+          {telemetry.provider_observation.model && <div className="evidence-row"><span>Last observed model</span><strong className="reference">{telemetry.provider_observation.model}</strong></div>}
+          {telemetry.provider_observation.observed_at && <p className="muted">Last persisted observation: {dateLabel(telemetry.provider_observation.observed_at)}</p>}
+        </article>
+        <article className="card"><h3>Execution performance</h3>
+          <div className="evidence-row"><span>p50 task duration</span><strong>{telemetry.execution_latency.p50_ms === null ? "—" : String(telemetry.execution_latency.p50_ms) + " ms"}</strong></div>
+          <div className="evidence-row"><span>p95 task duration</span><strong>{telemetry.execution_latency.p95_ms === null ? "—" : String(telemetry.execution_latency.p95_ms) + " ms"}</strong></div>
+          <div className="evidence-row"><span>Latency samples</span><strong>{telemetry.execution_latency.samples}</strong></div>
+          <p className="muted">{telemetry.execution_latency.measurement}</p>
+          <div className="evidence-row"><span>Recovery attempts</span><strong>{telemetry.recovery.attempts}</strong></div>
+          <div className="evidence-row"><span>Recovered tasks</span><strong>{telemetry.recovery.recovered_tasks}</strong></div>
+        </article>
+      </div>
+      <article className="card tool-telemetry"><h3>Persisted tool outcomes</h3>
+        {telemetry.recent_tasks.length ? <div className="recent-task-grid">{telemetry.recent_tasks.map(task => <article className="recent-task" key={task.id}>
+          <header><Status value={task.status} /><span className="muted">{task.tool_calls} tools · {task.retry_count} retries</span></header>
+          <div className="evidence-row"><span>Task</span><code>{task.id.slice(0, 8)}</code></div>
+          <div className="evidence-row"><span>Result</span><strong>{task.result_kind ? humanize(task.result_kind) : "—"}</strong></div>
+          <div className="evidence-row"><span>Planner</span><strong>{task.planner_metrics?.execution_source ? humanize(task.planner_metrics.execution_source) : "Unknown"}</strong></div>
+          {task.planner_metrics?.model && <div className="evidence-row"><span>Model</span><strong className="reference">{task.planner_metrics.model}</strong></div>}
+          {task.planner_metrics?.total_tokens !== undefined && <div className="evidence-row"><span>Tokens</span><strong>{task.planner_metrics.total_tokens}</strong></div>}
+          {task.planner_metrics?.latency_ms !== undefined && <div className="evidence-row"><span>Inference</span><strong>{task.planner_metrics.latency_ms} ms</strong></div>}
+          <ol className="agent-trace">{task.trace.map(event => <li key={task.id + "-" + event.seq}>
+            <span className="trace-marker" aria-hidden="true">{event.outcome === "succeeded" ? "✓" : event.outcome === "failed" ? "!" : "…"}</span>
+            <div><strong>{humanize(event.tool_name)}</strong><span className="muted">{humanize(event.outcome)}</span></div>
+            <time>{event.duration_ms} ms</time>
+          </li>)}</ol>
+        </article>)}</div> : <p className="muted">No persisted tool events in this response.</p>}
+      </article>
+    </> : <div className="card"><h3>Live tenant telemetry unavailable</h3><p className="muted">This dashboard only shows metrics returned by the authorized backend endpoint. It will not substitute benchmark results or fabricate provider status.</p></div>}
+    <article className="card own-tasks"><h3>My recent tasks</h3>
+      {tasks.length ? <ul className="task-list">{tasks.slice(0, 8).map(task => <li key={task.id}><div><Status value={task.status} /><strong>{task.result?.message ?? (task.result ? "Task " + task.result.kind : "Task currently running")}</strong></div>
+        <span className="muted">{task.tool_calls} tools · {task.planner_metrics?.execution_source ? humanize(task.planner_metrics.execution_source) : "source unknown"}</span>
+      </li>)}</ul> : <p className="muted">No task history for this account.</p>}
+    </article>
   </section>;
 }
 
 function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
-  const [view, setView] = useState<View>("orders");
+  const homeView: View = session.role === "customer" || session.role === "agent" ? "assistant"
+    : session.role === "viewer" ? "agent" : "returns";
+  const [view, setView] = useState<View>(homeView);
   const [orders, setOrders] = useState<Order[]>([]);
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [returns, setReturns] = useState<ReturnCase[]>([]);
@@ -221,8 +455,13 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const [moreOrders, setMoreOrders] = useState(false);
   const [moreReturns, setMoreReturns] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [reply, setReply] = useState<AssistantReply | null>(null);
-  const [agentEnabled, setAgentEnabled] = useState(false);
+  const [tasks, setTasks] = useState<AgentTaskReply[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const conversationInitialized = useRef(false);
+  const [agentDraftTaskId, setAgentDraftTaskId] = useState<string | null>(null);
+  const [historyReady, setHistoryReady] = useState(false);
+  const [telemetry, setTelemetry] = useState<AgentTelemetry | null>(null);
+  const [telemetryError, setTelemetryError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -231,21 +470,17 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const requestKeys = useRef(new Map<string, string>());
   const canReturn = session.role === "customer" || session.role === "agent";
 
-  useEffect(() => {
-    void request<{ agent: boolean }>("/auth/providers")
-      .then(providers => setAgentEnabled(providers.agent))
-      .catch(() => setAgentEnabled(false));
-  }, []);
-
-  async function run(operation: () => Promise<void>) {
-    if (running.current) return;
+  async function run(operation: () => Promise<void>): Promise<boolean> {
+    if (running.current) return false;
     running.current = true;
     setBusy(true);
     setError("");
     setNotice("");
+    let succeeded = true;
     try {
       await operation();
     } catch (error) {
+      succeeded = false;
       if (error instanceof ApiError && error.status === 401) {
         onSignOut();
       } else {
@@ -255,6 +490,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       setBusy(false);
       running.current = false;
     }
+    return succeeded;
   }
 
   function keyFor(action: string) {
@@ -280,12 +516,54 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     setMoreReturns(next.length === PAGE_SIZE);
   }
 
-  async function showOrder(id: string, proposed?: Draft) {
+  async function listAgentTasks(after?: string) {
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
+    if (after) params.set("after", after);
+    const next = await request<AgentTaskReply[]>(`/agent/tasks?${params}`, session.token);
+    setTasks(current => {
+      const merged = after ? [...current, ...next] : next;
+      return merged.sort((a, b) => new Date(a.created_at ?? 0).getTime() - new Date(b.created_at ?? 0).getTime());
+    });
+    if (!conversationInitialized.current) {
+      setActiveConversationId(next[0] ? (next[0].conversation_id ?? next[0].id) : null);
+      conversationInitialized.current = true;
+    }
+    setHistoryReady(true);
+  }
+
+  async function refreshTelemetry() {
+    if (session.role === "customer") return;
+    try {
+      const current = await request<AgentTelemetry>("/agent/telemetry", session.token);
+      setTelemetry(current);
+      setTelemetryError(false);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) throw error;
+      setTelemetry(null);
+      setTelemetryError(true);
+    }
+  }
+
+  async function showOrder(id: string, proposed?: Draft, taskId?: string) {
     const next = await request<OrderDetail>(`/orders/${encodeURIComponent(id)}`, session.token);
     setOrder(next);
     setDraft(proposed ?? null);
+    setAgentDraftTaskId(proposed ? taskId ?? null : null);
     setView("orders");
     window.requestAnimationFrame(scrollToDetail);
+  }
+
+  async function selectOrderContext(id: string) {
+    if (!id) { setOrder(null); return; }
+    const next = await request<OrderDetail>(`/orders/${encodeURIComponent(id)}`, session.token);
+    setOrder(next);
+  }
+
+  async function selectConversation(id: string | null) {
+    setActiveConversationId(id);
+    const lastTask = id ? tasks.filter(task => (task.conversation_id ?? task.id) === id).at(-1) : undefined;
+    const orderId = lastTask?.order_id ?? lastTask?.result?.draft?.order_id ?? lastTask?.result?.order?.order_id ?? "";
+    await selectOrderContext(orderId);
   }
 
   async function showReturn(id: string, background = false) {
@@ -360,13 +638,15 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
 
   async function submitReturn() {
     if (!draft || !canReturn) return;
-    const caseInfo = await request<ReturnCase>("/returns", session.token, draft,
-      keyFor(`return:${JSON.stringify(draft)}`));
+    const body = { ...draft, ...(agentDraftTaskId ? { agent_task_id: agentDraftTaskId } : {}) };
+    const caseInfo = await request<ReturnCase>("/returns", session.token, body,
+      keyFor(`return:${JSON.stringify(body)}`));
     setDraft(null);
+    setAgentDraftTaskId(null);
     setView("returns");
     setDetails({ info: caseInfo, refund: null, audit: null });
     setNotice("Return request recorded.");
-    await Promise.all([showReturn(caseInfo.id), listReturns()]);
+    await Promise.all([showReturn(caseInfo.id), listReturns(), listAgentTasks()]);
   }
 
   async function saveReview(decision: "approve" | "reject", note: string) {
@@ -374,7 +654,12 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     const { id } = details.info;
     await request(`/returns/${id}/approval`, session.token, { decision, note });
     setNotice("Review decision recorded.");
-    await showReturn(id);
+    await Promise.all([showReturn(id), refreshTelemetry()]);
+  }
+
+  async function openReturnStatus(id: string) {
+    setView("returns");
+    await Promise.all([showReturn(id), listReturns()]);
   }
 
   async function queueRefund() {
@@ -382,47 +667,62 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     const { id } = details.info;
     await request(`/returns/${id}/refund`, session.token, {}, keyFor(`refund:${id}`));
     setNotice("Refund queued.");
-    await showReturn(id);
+    await Promise.all([showReturn(id), refreshTelemetry()]);
   }
 
-  async function sendMessage(message: string) {
-    if (agentEnabled) {
-      const result = await request<AgentTaskReply>("/agent/tasks", session.token, {
-        message,
-        order_id: order?.order_id,
-        idempotency_key: keyFor(`agent:${order?.order_id ?? ""}:${message}`),
-      });
-      const observation = result.result;
-      setReply({
-        intent: observation.kind,
-        message: observation.message ?? (observation.order
-          ? `Order status is ${observation.order.status}.`
-          : observation.kind === "policy"
-            ? `Returns must be requested within ${observation.policy?.return_window_days ?? 30} days of purchase.`
-            : "Please provide more details so I can continue."),
-        draft: observation.draft,
-        taskId: result.id,
-        trace: result.trace,
-        plannerMetrics: result.planner_metrics,
-      });
-    } else {
-      setReply(await request<AssistantReply>("/assistant", session.token, {
-        message, order_id: order?.order_id,
-      }));
+  async function sendMessage(message: string, selectedOrderId?: string) {
+    const requestOrderId = selectedOrderId ?? order?.order_id;
+    const action = "agent:" + (activeConversationId ?? "") + ":" + (requestOrderId ?? "") + ":" + message;
+    const result = await request<AgentTaskReply>("/agent/tasks", session.token, {
+      message,
+      ...(requestOrderId ? { order_id: requestOrderId } : {}),
+      ...(activeConversationId ? { conversation_id: activeConversationId } : {}),
+      idempotency_key: keyFor(action),
+    });
+    requestKeys.current.delete(action);
+    setTasks(current => [...current.filter(task => task.id !== result.id), result]
+      .sort((a, b) => new Date(a.created_at ?? 0).getTime() - new Date(b.created_at ?? 0).getTime()));
+    if (result.conversation_id) {
+      setActiveConversationId(result.conversation_id);
+      conversationInitialized.current = true;
     }
+    if (selectedOrderId) await selectOrderContext(selectedOrderId);
+    if (session.role !== "customer") await refreshTelemetry();
   }
 
-  useEffect(() => { void run(listOrders); }, []); // Session change remounts this workspace.
+  async function chooseConversationOrder(orderId: string) {
+    await sendMessage(`I mean order ${orderId}.`, orderId);
+  }
+
+  useEffect(() => {
+    void run(async () => {
+      const outcomes = await Promise.allSettled([
+        listOrders(),
+        listAgentTasks(),
+        homeView === "returns" ? listReturns() : Promise.resolve(),
+        session.role === "customer" ? Promise.resolve() : refreshTelemetry(),
+      ]);
+      const taskFailure = outcomes[1];
+      if (taskFailure.status === "rejected") {
+        setHistoryReady(false);
+        setError(`Agent task history is unavailable: ${errorMessage(taskFailure.reason)}`);
+      }
+    });
+  }, []); // Session change remounts this workspace.
 
   return <div className="workspace">
     <aside className="sidebar">
       <Brand />
       <nav aria-label="Workspace navigation">
         {([{ id: "orders", name: "Orders", icon: "□" }, { id: "returns", name: "Returns", icon: "↶" },
-          { id: "assistant", name: "Support", icon: "✧" }] as const).map(item =>
+          ...((session.role === "customer" || session.role === "agent") ? [{ id: "assistant" as const, name: "Agent workspace", icon: "✧" }] : []),
+          ...(session.role === "customer" ? [] : [{ id: "agent" as const, name: "Agent Control Center", icon: "⌁" }])] as const).map(item =>
           <button key={item.id} type="button" className={view === item.id ? "nav-active" : ""}
             aria-current={view === item.id ? "page" : undefined} disabled={busy}
-            onClick={() => void run(() => navigate(item.id))}>
+            onClick={() => void run(async () => {
+              if (item.id === "agent") { await listAgentTasks(); await refreshTelemetry(); setView("agent"); }
+              else await navigate(item.id);
+            })}>
             <span aria-hidden="true">{item.icon}</span>{item.name}
           </button>)}
       </nav>
@@ -434,7 +734,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     <main className="main-content" aria-busy={busy}>
       <header className="page-head">
         <h1>{view === "orders" ? (session.role === "customer" ? "Your orders" : "Orders")
-          : view === "returns" ? (session.role === "approver" ? "Approval dashboard" : "Returns") : "Support"}</h1>
+          : view === "returns" ? (session.role === "approver" ? "Approval dashboard" : "Returns")
+            : view === "assistant" ? "Returns agent workspace" : "Agent Control Center"}</h1>
         {view === "orders" && <form className="lookup" onSubmit={event => {
           event.preventDefault();
           const id = String(new FormData(event.currentTarget).get("order-id")).trim();
@@ -460,7 +761,10 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
           {moreOrders && <button className="secondary" type="button" disabled={busy}
             onClick={() => void run(() => listOrders(orders.at(-1)?.order_id))}>More orders</button>}
         </section>
-        {order && <div ref={mobileDetail}><OrderPane order={order} draft={draft} onDraft={setDraft}
+        {order && <div ref={mobileDetail}><OrderPane order={order} draft={draft} onDraft={proposed => {
+          setDraft(proposed);
+          setAgentDraftTaskId(null);
+        }}
           onReturn={() => void run(submitReturn)} canReturn={canReturn} disabled={busy} /></div>}
       </div>}
       {view === "returns" && <div className="split">
@@ -480,9 +784,15 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
           onReview={(decision, note) => void run(() => saveReview(decision, note))}
           onRefund={() => void run(queueRefund)} onRefresh={() => void run(() => showReturn(details.info.id))} /></div>}
       </div>}
-      {view === "assistant" && <AssistantPane orderId={order?.order_id} canReturn={canReturn} busy={busy}
-        onSend={message => void run(() => sendMessage(message))} reply={reply}
-        onDraft={proposed => void run(() => showOrder(proposed.order_id, proposed))} />}
+      {view === "assistant" && <AssistantPane orders={orders} orderId={order?.order_id} conversationId={activeConversationId}
+        onConversationChange={id => void run(() => selectConversation(id))} canReturn={canReturn} busy={busy}
+        onSend={message => run(() => sendMessage(message))} tasks={tasks} historyReady={historyReady}
+        onOpenReturn={id => void run(() => openReturnStatus(id))}
+        onChooseOrder={id => void run(() => chooseConversationOrder(id))}
+        onSelectOrder={id => void run(() => selectOrderContext(id))}
+        onDraft={(proposed, taskId) => void run(() => showOrder(proposed.order_id, proposed, taskId))} />}
+      {view === "agent" && <AgentControlCenter tasks={tasks} telemetry={telemetry} telemetryError={telemetryError} busy={busy}
+        onRefresh={() => void run(async () => { await listAgentTasks(); await refreshTelemetry(); })} />}
     </main>
   </div>;
 }

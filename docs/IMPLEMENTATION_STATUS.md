@@ -1,6 +1,6 @@
 # Implementation status
 
-Checkpoint 2026-12-09. The first table is the original pre-Neon local checkpoint; its environment-dependent BLOCKED entries are historical and superseded by the live checkpoints below. Statuses are NOT_STARTED, IN_PROGRESS, BLOCKED, IMPLEMENTED, VERIFIED and FAILED. Verification is scoped to the environment named in the evidence.
+Checkpoint 2026-12-10. The first table is the original pre-Neon local checkpoint; its environment-dependent BLOCKED entries are historical and superseded by the live checkpoints below. Statuses are NOT_STARTED, IN_PROGRESS, BLOCKED, IMPLEMENTED, VERIFIED and FAILED. Verification is scoped to the environment named in the evidence.
 
 | Milestone / item                        | Owner                         | Depends on                 | Status   | Executed evidence or blocker                                                                                                                                                                                                                                                                                  |
 | --------------------------------------- | ----------------------------- | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -14,6 +14,16 @@ Checkpoint 2026-12-09. The first table is the original pre-Neon local checkpoint
 | 4. Next.js portal                       | Frontend, independent QA      | 2–3                        | VERIFIED | Next.js production build and TypeScript passed. Chrome exercised the mobile customer-to-operations workflow using real FastAPI and PostgreSQL and observed the simulated receipt.                                                                                                                             |
 | 5. Independent security review          | Security                      | 2–4                        | VERIFIED | Independent PostgreSQL RLS and role checks passed. Python and npm audits reported zero known advisories after patching the tooling. Ingress hardening remains a deployment requirement. [Security review](SECURITY_REVIEW.md)                                                                                 |
 | 6. MVP release                          | Lead                          | 1–5                        | BLOCKED  | Local autonomous workflow and isolated Docker stack are verified. Fresh Neon child migration/catalog checks passed, but child application acceptance had one failure and PITR/restore evidence remains unavailable. Planner reliability, public hosting, GitHub CI, and Kaggle-token download remain open. See [release readiness](RELEASE_READINESS.md). |
+
+## Customer workflow and demonstration — 10 December 2026
+
+| Item | Status | Executed evidence or limitation |
+| --- | --- | --- |
+| Conversation-first customer workspace and natural-language owned-order lookup | VERIFIED | Fresh Next.js production builds passed in the isolated capture workspace. The live browser flow resolved “my latest order” without manual selection and offered a customer-scoped choice list for an ambiguous request. An attempted foreign-order reference returned no foreign identifier or order data. |
+| Persisted task and customer recovery after refresh | VERIFIED | The recording browser reauthenticated after refresh, recovered the persisted task and confirmation card, and reopened the same succeeded simulated refund. Browser assertions also verified the task status and receipt from the local database. Tokens are memory-only, so the customer signs in again after refresh. |
+| Actual live inference, explicit fallback, Control Center and simulated settlement demonstration | VERIFIED (local) | A 1920×1080, 25 fps, 2:20.08 captioned walkthrough captured the live FreeLLMAPI planner (`openai/gpt-oss-20b`, route `groq/openai/gpt-oss-20b`, 606 ms, 350 tokens), provider-failure deterministic fallback, persisted staff telemetry, a customer-to-human-approval workflow and one simulator receipt. Read-only database verification found 6 tasks, 30 trace events, one return, one approval, one succeeded refund, and one BRL 100.00 simulated receipt; replay created no second receipt. No real payment was executed. See [latest capture evidence](TEST_EVIDENCE.md#final-customer-workflow-and-walkthrough--10-december-2026). |
+| Full local regression and separate-mode browser acceptance | VERIFIED (local) | Non-browser suite: 57 passed, 1 skipped in 17.93s. The updated fallback browser case passed in 124.01s and the actual live browser case passed in 28.16s, each in a separate process. An earlier combined invocation passed fallback but hit Uvicorn fixture readiness failure before live acceptance. Independent review is recorded in [security review](SECURITY_REVIEW.md). |
+| Current ARR-Eval metrics | IN_PROGRESS | The historical ARR-Eval dataset and 500/885 figures were not rerun in this session and are not asserted as current verified results. The video labels this limitation and shows only the executed regression, inference and settlement observations. |
 
 ## Resume
 
@@ -71,3 +81,47 @@ The autonomous agent milestone is **VERIFIED for the local isolated test stack**
 | Docker stack verification | VERIFIED (test-only local stack) | Disposable Postgres, synthetic QA data, and unreachable provider URL only. API/frontend/database remained private behind loopback Nginx; no production service was used. |
 
 See the full phase checklist, exact stop conditions and migration sequence in [RELEASE_READINESS.md](RELEASE_READINESS.md).
+
+
+## Product experience correction checkpoint — 10 December 2026
+
+Historical snapshot: these statuses record the state before endpoint recovery and the final hydrated browser run. The `IN_PROGRESS` rows and closing warning below are superseded by the later [Customer workflow and demonstration](#customer-workflow-and-demonstration--10-december-2026) checkpoint at the top of this document; retain them only as checkpoint history.
+
+| Item | Status | Executed evidence or blocker |
+| --- | --- | --- |
+| AI-first customer workspace and backend integration | IMPLEMENTED | Customer and agent roles land in the conversation workspace, which uses `/agent/tasks`, owner-scoped persisted history, authorized order selection, clarification continuation, policy/eligibility cards, refund breakdown, and task-bound customer confirmation. Frontend owner reported Next.js 16.5.1 typecheck and production build passed on this change set; browser acceptance remains pending. |
+| Persistent traces and tenant staff telemetry | VERIFIED (API) | Fresh PostgreSQL migration 0008 and 28 agent/PostgreSQL acceptance tests passed. Staff telemetry uses a separate sanitized RLS-protected projection; customer task messages/results remain actor-owned. See [test evidence](TEST_EVIDENCE.md#product-experience-and-telemetry-correction--10-december-2026). |
+| Deterministic refund figures and approval boundary | VERIFIED (API) | API test verifies Olist item/freight values, explicitly unavailable tax, human-review requirement and zero premature financial writes; task confirmation and return creation are atomic. No live payment execution was added. |
+| Backend non-browser regression | VERIFIED (local disposable PostgreSQL) | **54 passed, 2 skipped, 3 warnings in 7.51s**. The two skips are opt-in actual-model tests; browser acceptance was explicitly excluded from this command. |
+| Live free-only FreeLLMAPI orchestration | IN_PROGRESS | The approved private config was loaded process-only, but the loopback endpoint refused `/v1/models`; an opt-in live acceptance then persisted `deterministic_fallback/planner_unavailable` and failed the `live_llm` assertion. No live inference is claimed; no paid route was called. |
+| Updated browser scenarios A–G | IN_PROGRESS | Independent QA updated the browser test for clarification, foreign-order denial, injection, visible fallback, customer confirmation, staff operations, approval, simulator replay, exactly one receipt, and refresh/re-auth recovery. Run stalled copying macOS `dataless` frontend files (`isDownloaded=0`, `isDownloading=1`) and was interrupted; no updated browser scenario is VERIFIED. |
+| ARR-Eval and walkthrough/screenshots at this checkpoint (historical) | IN_PROGRESS | The walkthrough had not yet been recorded at this point; the final recording and test evidence are now in the current checkpoint above. ARR-Eval has not been rerun and remains in progress. |
+| Conversation retention/redaction | BLOCKED | Task messages are owner-scoped and capped at 800 characters, but no retention/redaction period is implemented or approved. Independent security review lists this as a production limitation. |
+
+At the time of this historical checkpoint, the phase was **IN_PROGRESS**. That interim warning is superseded by the later hydrated browser and regression evidence recorded in the current customer workflow section above.
+
+### FreeLLMAPI endpoint recovery — 10 December 2026
+
+Historical API-only checkpoint: browser rows below reflect the blocker status before the hydrated browser reruns and final walkthrough. The old `IN_PROGRESS` browser row and blocker statement are superseded by the current [Customer workflow and demonstration](#customer-workflow-and-demonstration--10-december-2026) checkpoint above.
+
+| Item | Status | Evidence / blocker |
+| --- | --- | --- |
+| Configured FreeLLMAPI `/v1/models` and actual structured inference | VERIFIED (local API) | The private `.env` endpoint on loopback returned HTTP 200 for model listing and structured planner inference. `auto:arr-planning-free` was listed; the observed planner response was valid JSON from `openai/gpt-oss-20b`, routed via `groq/openai/gpt-oss-20b`, with stop completion in 550 ms and 320 total tokens. Billing tier was not independently verified. |
+| Multi-step live-agent API acceptance | VERIFIED (local isolated API + PostgreSQL) | Actual model planning passed the authorized four-tool return path, ambiguity clarification, injection resistance, foreign-order denial, hallucination prevention, and no-financial-write assertions. Test result: 2 passed including the safe-metadata unit assertion. |
+| Backend regression after planner telemetry correction | VERIFIED (non-browser) | 56 passed, 1 skipped, 3 warnings in 8.90 seconds against disposable local PostgreSQL with actual FreeLLMAPI acceptance enabled. Browser suite was explicitly excluded. |
+| Updated browser A–G experience and walkthrough at this checkpoint (historical) | IN_PROGRESS | At this checkpoint the browser test had not passed staging. This interim state was superseded by the later separate live/fallback browser passes and final recorded workflow above. |
+
+See [FreeLLMAPI endpoint recovery evidence](TEST_EVIDENCE.md#freellmapi-endpoint-recovery-and-planner-verification--10-december-2026). At that point this cleared only the local gateway/API blocker. The browser and walkthrough blocker mentioned there was later cleared locally, as recorded in the current customer workflow checkpoint above.
+
+### Recorded workflow video — 10 December 2026
+
+This section records the earlier 81-second video, retained as historical evidence. Its pending browser-suite row was superseded by the final 2:20 walkthrough and separate passing browser cases recorded in the current customer workflow checkpoint at the top of this file.
+
+| Item | Status | Evidence / limitation |
+| --- | --- | --- |
+| Temporary lockfile frontend build and production startup | VERIFIED (isolated local copy) | `npm ci` installed the existing 32 locked packages in a temporary hydrated copy; Next.js 16.5.1 Webpack build and local start passed. The repository's File Provider-backed `node_modules` was not modified. |
+| Live browser customer-to-simulated-refund walkthrough | VERIFIED (manual local run) | Actual FreeLLMAPI planning, persisted authorized tool trace, customer confirmation, human approval, finance queue, simulator settlement, reauthentication, and refund status were executed. Readback showed exactly one receipt. |
+| Walkthrough artifact | VERIFIED | [81-second local WebM recording](</Users/ayushanand/.codex/visualizations/2026/12/08/01a254e9-d57f-7211-a4b7-85a73755e172/Autonomous_Returns_Refunds_Workflow.webm>). |
+| Browser acceptance suite at this checkpoint (historical) | IN_PROGRESS | This earlier fixture attempt did not complete navigation. The later, separately executed live and fallback browser cases passed; see the current customer workflow checkpoint above. |
+
+Full execution details are in [the walkthrough evidence](TEST_EVIDENCE.md#recorded-customer-to-simulated-refund-walkthrough--10-december-2026).

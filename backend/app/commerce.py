@@ -16,6 +16,19 @@ def list_orders(session: Session, limit: int, after: str):
     ).fetchall()
 
 
+def customer_order_choices(session: Session, limit: int = 6):
+    """Return a small, tenant/customer-scoped set for natural-language clarification."""
+    if not session.customer_id:
+        return []
+    return session.conn.execute(
+        """SELECT o.order_id,o.status,o.purchased_at,o.delivered_at
+           FROM olist.orders o JOIN olist.customers c USING (tenant_id,customer_id)
+           WHERE o.tenant_id=%s AND c.customer_unique_id=%s
+           ORDER BY o.purchased_at DESC NULLS LAST,o.order_id DESC LIMIT %s""",
+        (session.tenant, session.customer_id, min(max(limit, 1), 6)),
+    ).fetchall()
+
+
 def _find_owned_order(session: Session, order_id: str, projection: sql.SQL):
     row = session.conn.execute(
         sql.SQL(
